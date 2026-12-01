@@ -11,19 +11,26 @@ house `pumpfun-replay` template on a 6-hour replay of pump.fun chain data.
 
 ## Strategy
 
-Fresh bonding curves mostly pump hard and then fade, so the bot rides only
-the early push and gets out fast:
+The replay fills an order 2 slots after it is decided, against the reserves
+after that slot's last trade — and a hot fresh curve trades dozens of times
+per slot. So "buy the pump" pays a pumped price, and the kit's dev data shows
+every directional rule loses after fees (house pilots on the same data:
+momentum -9.60 SOL, reversion -3.94 SOL, sniper -0.49 SOL). There is no free
+edge here, so this bot is built to lose the least while clearing the
+guardrails:
 
-- **Entry:** once a coin has at least 4 trades, its price is >= 10% above the
-  first price seen for it, and its real SOL reserve is big enough for a
-  >= 0.02 SOL buy, buy a fixed **0.05 SOL** stake. One buy per coin, at most
-  5 open positions.
-- **Exit:** take profit at **+35%**, stop loss at **-20%**, trailing exit
-  (once the price peaked >= +20%, sell on a 12% pullback from the peak), and
-  a **max hold of 4000 slots** (~14 min) so capital keeps turning over and the
-  bot reliably reaches 20+ coins.
+- **Entry:** buy each fresh coin at the earliest moment the size cap allows
+  a minimum-size buy — real SOL reserve >= 1 SOL, so the 1% cap is
+  >= 0.01 SOL — with a fixed stake of exactly **0.01 SOL**. One buy per
+  coin, at most 5 open positions. A candidate not bought within 300 slots
+  of first becoming buyable is dropped for good.
+- **Exit:** take profit at **+25%**, stop loss at **-12%**, trailing exit
+  (once the price peaked >= +15%, sell on an 8% pullback from the peak), and
+  a **max hold of 8000 slots** (~28 min) so capital keeps turning over and
+  the bot reliably reaches 20+ coins.
 - **Costs:** ~1.25% curve fees per side plus 105k lamports tx fees per order;
-  a 0.05 SOL stake needs only a ~3% move to break even.
+  at a 0.01 SOL stake the dev replay loses ~0.0006 SOL per trade, the
+  lowest of every variant tested.
 
 ## Determinism
 
