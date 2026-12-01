@@ -5,18 +5,21 @@
 // hard and then fade. We ride only the early push and get out fast.
 //
 //  - hello: the harness hands us 10 SOL, max 5 open positions, 2-slot latency.
-//  - Entry: a coin becomes a candidate on its CreateEvent. Once it has at
-//    least 4 trades, its price is >= 10% above the first price we saw for it,
-//    and its real SOL reserve is big enough that one buy can spend >= 0.02 SOL
-//    (the per-batch size cap is 1% of real reserve), we buy a fixed 0.05 SOL
-//    stake — never more than one buy per coin, never more than 5 open.
+//  - Entry: a coin becomes a candidate on its CreateEvent. As soon as it has
+//    at least 2 trades and its real SOL reserve is big enough that one buy can
+//    spend >= 0.02 SOL (the per-batch size cap is 1% of real reserve), we buy
+//    a fixed 0.05 SOL stake — never more than one buy per coin, never more
+//    than 5 open. Deliberately NO price-rise filter: waiting for a +10% pump
+//    (v1) meant buying the top of the first leg. A candidate that is not
+//    bought within 600 slots of first becoming eligible is dropped for good,
+//    so a freed slot never chases a stale, already-pumped coin.
 //  - Exit (checked every batch for every held coin, using the latest curve
 //    reserves the harness reports in the batch marks/events):
 //      * take profit at +35% over the filled entry price,
 //      * stop loss at -20% under the entry price,
 //      * trailing exit: once the price peaked >= +20%, sell if it falls
-//        12% below that peak,
-//      * max hold: sell whatever is left after 4000 slots (~14 min), so
+//        10% below that peak,
+//      * max hold: sell whatever is left after 8000 slots (~28 min), so
 //        capital keeps turning over and we reliably reach 20+ coins.
 //  - Fees: ~1.25% per side plus 105k lamports tx fees per order; a 0.05 SOL
 //    stake needs only a ~3% move to break even, so the exits sit far above cost.
@@ -31,18 +34,17 @@ import { LAMPORTS_PER_SOL, runBot, type BuyInput, type OrderInput, type SellInpu
 
 const STAKE_LAMPORTS = LAMPORTS_PER_SOL / 20n; // 0.05 SOL per coin
 const MIN_BUY_LAMPORTS = LAMPORTS_PER_SOL / 50n; // 0.02 SOL: round trips must be >= 0.01 SOL
-const MIN_TRADES = 4;
-const ENTRY_RISE_NUM = 110n; // price >= first price * 110%
-const ENTRY_RISE_DEN = 100n;
+const MIN_TRADES = 2;
 const TAKE_PROFIT_NUM = 135n; // +35%
 const TAKE_PROFIT_DEN = 100n;
 const STOP_LOSS_NUM = 80n; // -20%
 const STOP_LOSS_DEN = 100n;
 const TRAIL_ARM_NUM = 120n; // trailing arms at +20%
 const TRAIL_ARM_DEN = 100n;
-const TRAIL_DROP_NUM = 88n; // sell at 12% below the peak
+const TRAIL_DROP_NUM = 90n; // sell at 10% below the peak
 const TRAIL_DROP_DEN = 100n;
-const MAX_HOLD_SLOTS = 4000;
+const MAX_HOLD_SLOTS = 8000;
+const ELIGIBLE_WINDOW_SLOTS = 600; // drop a candidate not bought within this long
 const BUY_SLIPPAGE_BPS = 10_000;
 const SELL_SLIPPAGE_BPS = 5_000;
 
@@ -62,6 +64,7 @@ interface CoinTrack {
   firstQuote: bigint; // virtual_quote_reserves at first sight
   firstTokens: bigint; // virtual_token_reserves at first sight
   trades: number;
+  eligibleSlot: number; // first slot the coin met the entry conditions (0 = not yet)
   decided: boolean; // a buy was sent (or the coin is no longer eligible)
   entryQuote: bigint; // SOL actually spent on the filled buy (quote_lamports)
   entryTokens: bigint; // tokens received by the filled buy
@@ -143,6 +146,7 @@ await runBot({
           firstQuote: curve.virtual_quote_reserves,
           firstTokens: curve.virtual_token_reserves,
           trades: 0,
+          eligibleSlot: 0,
           decided: false,
           entryQuote: 0n,
           entryTokens: 0n,
@@ -156,13 +160,18 @@ await runBot({
       if (track.decided || track.trades < MIN_TRADES) continue;
       if (curve.virtual_quote_reserves <= 0n || curve.virtual_token_reserves <= 0n) continue;
       if (track.firstQuote <= 0n || track.firstTokens <= 0n) continue;
-      // Early-momentum filter: price up >= 10% from the first price seen.
-      if (!atLeast(curve.virtual_quote_reserves, curve.virtual_token_reserves, track.firstQuote, track.firstTokens, ENTRY_RISE_NUM, ENTRY_RISE_DEN)) continue;
       const cap = state.maxBuyLamports(e.mint);
       if (cap < MIN_BUY_LAMPORTS) continue;
+      // First batch the coin is buyable: start the freshness window.
+      if (track.eligibleSlot === 0) track.eligibleSlot = state.slot;
+      // Stale candidate: the early move is over; never chase it.
+      if (state.slot - track.eligibleSlot > ELIGIBLE_WINDOW_SLOTS) {
+        track.decided = true;
+        continue;
+      }
       const amount = cap < STAKE_LAMPORTS ? cap : STAKE_LAMPORTS;
       if (orders.length >= caps.max_orders_per_batch || slots <= 0 || free < amount + tx) {
-        // Out of room this batch; keep the coin undecided so a later batch can retry it.
+        // Out of room this batch; the freshness window keeps the retry short.
         continue;
       }
       track.decided = true;
